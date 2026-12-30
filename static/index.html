@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>ResolveGuard</title>
+  <style>
+    :root { --bg:#0f1419; --card:#1a222c; --ink:#e8eef4; --muted:#9aabbc; --line:#2b3846; --ok:#3dbe8c; --warn:#e0b15a; --bad:#e06c75; --accent:#6cb6ff; }
+    * { box-sizing: border-box; }
+    body { margin:0; font-family: ui-sans-serif, system-ui, sans-serif; background:var(--bg); color:var(--ink); }
+    header { padding:18px 22px; border-bottom:1px solid var(--line); display:flex; justify-content:space-between; gap:12px; flex-wrap:wrap; }
+    h1 { margin:0; font-size:22px; }
+    .sub { color:var(--muted); font-size:13px; margin-top:4px; }
+    main { display:grid; grid-template-columns: 340px 1fr; gap:16px; padding:16px; }
+    @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+    section, .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:14px; }
+    h2 { margin:0 0 10px; font-size:15px; }
+    label { display:block; font-size:12px; color:var(--muted); margin-top:8px; }
+    input, textarea, select { width:100%; margin-top:4px; background:#10161c; color:var(--ink); border:1px solid var(--line); border-radius:8px; padding:8px; }
+    textarea { min-height:90px; }
+    button { cursor:pointer; border:0; border-radius:8px; padding:8px 10px; background:var(--accent); color:#062033; font-weight:650; }
+    button.secondary { background:#2b3846; color:var(--ink); }
+    button.danger { background:#8d3b44; color:white; }
+    .scenarios { display:flex; flex-direction:column; gap:6px; margin:10px 0; }
+    .scenarios button { text-align:left; background:#243140; color:var(--ink); font-weight:550; }
+    .grid { display:grid; grid-template-columns: 1fr 1fr; gap:12px; }
+    @media (max-width: 900px) { .grid { grid-template-columns: 1fr; } }
+    .pill { display:inline-block; padding:2px 8px; border-radius:999px; font-size:12px; background:#243140; }
+    .ok { color:var(--ok); } .warn { color:var(--warn); } .bad { color:var(--bad); }
+    ol.trace { list-style:none; padding:0; margin:0; }
+    ol.trace li { border-left:2px solid var(--line); padding:6px 0 6px 10px; margin-left:6px; }
+    .phase { font-size:11px; text-transform:uppercase; letter-spacing:.04em; color:var(--accent); }
+    pre { white-space:pre-wrap; word-break:break-word; font-size:12px; color:#d5e2ee; margin:4px 0 0; }
+    table { width:100%; border-collapse:collapse; font-size:13px; }
+    td, th { border-bottom:1px solid var(--line); text-align:left; padding:6px 4px; vertical-align:top; }
+    .reply { font-size:15px; line-height:1.4; }
+    .rowbtns { display:flex; gap:6px; margin-top:6px; }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>ResolveGuard</h1>
+      <div class="sub">B2B support and operations agent · observe → plan → act → verify → re-plan · Future AGI evals and guardrails</div>
+    </div>
+    <div id="engine" class="pill">engine…</div>
+  </header>
+  <main>
+    <section>
+      <h2>New ticket</h2>
+      <div class="scenarios" id="scenarios"></div>
+      <label>Customer ID</label>
+      <input id="customer_id" value="CUST-1001" />
+      <label>Order ID</label>
+      <input id="order_id" value="ORD-5001" />
+      <label>Message</label>
+      <textarea id="message">The barcode scanner arrived damaged. Please refund this order.</textarea>
+      <label><input type="checkbox" id="fail" style="width:auto" /> Simulate order API failure</label>
+      <div class="rowbtns">
+        <button id="run">Run agent</button>
+        <button class="secondary" id="refresh">Refresh queues</button>
+      </div>
+      <p class="sub" id="hint">Runs stay on this machine. No external submission.</p>
+    </section>
+    <div>
+      <section>
+        <h2>Latest result</h2>
+        <div id="result" class="sub">Run a scenario to see the trace.</div>
+      </section>
+      <div class="grid" style="margin-top:12px">
+        <section>
+          <h2>Agent trace</h2>
+          <ol class="trace" id="trace"></ol>
+        </section>
+        <section>
+          <h2>Tool calls</h2>
+          <div id="tools" class="sub">—</div>
+          <h2 style="margin-top:14px">Guardrail checks</h2>
+          <div id="guards" class="sub">—</div>
+          <h2 style="margin-top:14px">Eval scores</h2>
+          <div id="evals" class="sub">—</div>
+        </section>
+      </div>
+      <section style="margin-top:12px">
+        <h2>HITL approval queue</h2>
+        <div id="hitl" class="sub">—</div>
+      </section>
+    </div>
+  </main>
+  <script>
+    const $ = (id) => document.getElementById(id);
+    async function api(path, opts) {
+      const res = await fetch(path, opts);
+      if (!res.ok) throw new Error(await res.text());
+      return res.json();
+    }
+    function esc(v) {
+      return String(v ?? "").replace(/[&<>"]/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;"}[c]));
+    }
+    async function loadHealth() {
+      const h = await api("/api/health");
+      $("engine").textContent = "Guard engine: " + h.guard.engine;
+    }
+    async function loadScenarios() {
+      const items = await api("/api/scenarios");
+      $("scenarios").innerHTML = "";
+      for (const s of items) {
+        const b = document.createElement("button");
+        b.textContent = s.label;
+        b.onclick = () => {
+          $("customer_id").value = s.customer_id;
+          $("order_id").value = s.order_id || "";
+          $("message").value = s.message;
+          $("fail").checked = !!s.simulate_order_api_failure;
+        };
+        $("scenarios").appendChild(b);
+      }
+    }
+    function render(run) {
+      const statusClass = run.status === "resolved" ? "ok" : (run.status === "duplicate" ? "warn" : "bad");
+      $("result").innerHTML = "<div><span class='pill " + statusClass + "'>" + esc(run.status) + "</span> · " +
+        esc(run.ticket_id) + " · action " + esc(run.action || "") +
+        (run.duplicate_of ? " · duplicate of " + esc(run.duplicate_of) : "") +
+        (run.order_source ? " · order source " + esc(run.order_source) : "") +
+        "</div><p class='reply'>" + esc(run.reply) + "</p>";
+      $("trace").innerHTML = (run.trace || []).map((s) =>
+        "<li><div class='phase'>" + esc(s.phase) + " · " + esc(s.agent) + "</div><strong>" +
+        esc(s.event) + "</strong><pre>" + esc(JSON.stringify(s.detail, null, 0)) + "</pre></li>"
+      ).join("");
+      $("tools").innerHTML = "<table><tr><th>Tool</th><th>OK</th><th>Result</th></tr>" +
+        (run.tool_calls || []).map((t) => "<tr><td>" + esc(t.tool) + "</td><td>" + (t.ok ? "yes" : "no") +
+        "</td><td><pre>" + esc(JSON.stringify(t.result)) + "</pre></td></tr>").join("") + "</table>";
+      const guards = (run.trace || []).filter((s) => String(s.event).includes("guardrail"));
+      $("guards").innerHTML = guards.map((g) => "<div><strong>" + esc(g.event) + "</strong> · " +
+        esc(g.status) + "<pre>" + esc(JSON.stringify(g.detail)) + "</pre></div>").join("") || "—";
+      $("evals").innerHTML = "<table><tr><th>Template</th><th>Output</th><th>Engine</th></tr>" +
+        (run.evals || []).map((e) => "<tr><td>" + esc(e.template) + "</td><td>" + esc(e.output) +
+        "</td><td>" + esc(e.engine) + "</td></tr>").join("") + "</table>";
+    }
+    async function loadHitl() {
+      const items = await api("/api/hitl");
+      if (!items.length) { $("hitl").textContent = "Queue is empty."; return; }
+      $("hitl").innerHTML = "<table><tr><th>ID</th><th>Kind</th><th>Reason</th><th>Status</th><th></th></tr>" +
+        items.map((h) => "<tr><td>" + esc(h.hitl_id) + "</td><td>" + esc(h.kind) + "</td><td>" + esc(h.reason) +
+        "</td><td>" + esc(h.status) + "</td><td>" +
+        (h.status === "pending" ? "<button data-id='" + esc(h.hitl_id) + "' data-d='approve'>Approve</button> <button class='danger' data-id='" + esc(h.hitl_id) + "' data-d='reject'>Reject</button>" : "") +
+        "</td></tr>").join("") + "</table>";
+      $("hitl").querySelectorAll("button").forEach((b) => {
+        b.onclick = async () => {
+          await api("/api/hitl/" + b.dataset.id, { method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({ decision: b.dataset.d }) });
+          await loadHitl();
+        };
+      });
+    }
+    $("run").onclick = async () => {
+      const body = {
+        customer_id: $("customer_id").value,
+        order_id: $("order_id").value || null,
+        message: $("message").value,
+        simulate_order_api_failure: $("fail").checked,
+      };
+      const run = await api("/api/tickets", { method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify(body) });
+      render(run);
+      await loadHitl();
+    };
+    $("refresh").onclick = loadHitl;
+    loadHealth();
+    loadScenarios();
+    loadHitl();
+  </script>
+</body>
+</html>
